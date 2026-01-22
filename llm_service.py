@@ -7,22 +7,9 @@ from typing import Any, Callable, Dict, List, Optional
 import markdown
 import os
 import json
+from tools.registry import openai_tools_schema, call_tool
 
 
-# ----------------------------
-# Tools (schemas + implementations)
-# ----------------------------
-tools: List[dict] = []
-tools_impl: Dict[str, Callable[..., Any]] = {}
-
-def tool_result_ok(result: Any) -> str:
-    return json.dumps({"ok": True, "result": result})
-
-def tool_result_err(err_type: str, message: str, extra: Optional[dict]=None) -> str:
-    payload = {"ok": False, "error": { "type": err_type, "message": message}}
-    if extra: 
-        payload["error"]["extra"] = extra
-    return json.dumps(payload)
 
 # ----------------------------
 # Setup
@@ -66,7 +53,7 @@ def run_tool_loop(
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
-
+    tools = openai_tools_schema()
     try:
         response = client.chat.completions.create(
             model=model,
@@ -93,42 +80,7 @@ def run_tool_loop(
         for tc in tool_calls:
             name = tc.function.name
             raw_args = tc.function.arguments or "{}"
-            # parse args
-            try:
-                args = json.loads(raw_args)
-                if not isinstance(args, dict):
-                    raise ValueError("Tool arguments must be a JSON object")
-
-            except Exception as e:
-                messages.append({
-                    "role" : "tool",
-                    "tool_call_id" : tc.id,
-                    "content" : tool_result_err(
-                        "BadArguments",
-                        f"Failed to parse JSON args: {e}",
-                        extra={"raw_args" : raw_args}
-                    )
-                })
-                continue
-            # find the tool implementation
-            fn = tools_impl.get(name)
-            if not fn:
-                messages.append({
-                    "role" : "tool",
-                    "tool_call_id" : tc.id,
-                    "content" : tool_result_err(
-                        "UnknownTool",
-                        f"Tool '{name}' is not registered",
-                        extra={"available_tools", sorted(tools_impl.keys())}
-                    )
-                })
-                continue
-            try:
-                result = fn(**args)
-                content = tool_result_ok(result)
-            except Exception as e:
-                content = tool_result_err("ToolExcecutionError", str(e))
-
+            content = call_tool(name,raw_args)
             messages.append({
                 "role": "tool",
                 "tool_call_id" : tc.id,
